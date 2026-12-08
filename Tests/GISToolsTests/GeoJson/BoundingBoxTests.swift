@@ -720,6 +720,41 @@ struct BoundingBoxTests {
         #expect(abs(expanded.southWest.longitude - (-GISTool.originShift)) < 0.001)
     }
 
+    // The whole-world tile 0/0/0 touches the antimeridian on both sides, so
+    // both corners wrap. The expanded box must still cover the whole world
+    // (it used to come back inverted, which PostGIS `ST_MakeEnvelope` turned
+    // into a band of roughly ±100° around the prime meridian).
+    @Test
+    func expandingByDistanceDoesNotInvertForWholeWorldTile() async throws {
+        let bbox = MapTile(x: 0, y: 0, z: 0).boundingBox(projection: .epsg3857)
+        // 8 px buffer on a 512 px tile, as the tile servers compute it
+        let distance = bbox.southWest.distance(from: bbox.northEast) * 8.0 / 512.0
+
+        let expanded = bbox.expanded(byDistance: distance)
+
+        #expect(expanded.southWest.longitude < expanded.northEast.longitude)
+        #expect(abs(expanded.southWest.longitude - (-GISTool.originShift)) < 0.001)
+        #expect(abs(expanded.northEast.longitude - GISTool.originShift) < 0.001)
+        // No latitude lost at the top or bottom of the world either.
+        #expect(expanded.southWest.latitude <= bbox.southWest.latitude)
+        #expect(expanded.northEast.latitude >= bbox.northEast.latitude)
+    }
+
+    // Same in EPSG:4326.
+    @Test
+    func expandingByDistanceDoesNotInvertForWholeWorldBox4326() async throws {
+        let bbox = BoundingBox(
+            southWest: Coordinate3D(latitude: -85.0, longitude: -180.0),
+            northEast: Coordinate3D(latitude: 85.0, longitude: 180.0))
+
+        let expanded = bbox.expanded(byDistance: 900_000.0)
+
+        #expect(expanded.southWest.longitude == -180.0)
+        #expect(expanded.northEast.longitude == 180.0)
+        #expect(expanded.southWest.latitude <= -85.0)
+        #expect(expanded.northEast.latitude >= 85.0)
+    }
+
     // Validates that expanded(byIncluding:) with a far-away coordinate clamps to world bounds.
     @Test
     func expandingByIncludingCoordinateClampsToWorldBounds() async throws {

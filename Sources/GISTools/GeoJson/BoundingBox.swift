@@ -348,15 +348,26 @@ public struct BoundingBox:
         // that build a single axis-aligned envelope (e.g. PostGIS
         // `ST_MakeEnvelope`) or clip features to the box. Clamp the wrapped
         // coordinate back to the world boundary instead.
+        //
+        // Compare each moved corner with its *own* original corner: moving
+        // north-east can only decrease the longitude by wrapping (and south-
+        // west only increase it). Comparing with the opposite corner misses
+        // the case where both corners sit on the antimeridian (the whole-world
+        // tile 0/0/0), which then produced an inverted box that PostGIS turned
+        // into a band around the prime meridian.
         if let wrapExtent = projection.wraparoundExtent {
-            if ne.longitude < southWest.longitude { ne.longitude = wrapExtent }
-            if sw.longitude > northEast.longitude { sw.longitude = -wrapExtent }
+            if ne.longitude < northEast.longitude { ne.longitude = wrapExtent }
+            if sw.longitude > southWest.longitude { sw.longitude = -wrapExtent }
             // Final safety clamp for any remaining out-of-range values.
             sw.longitude = min(wrapExtent, max(-wrapExtent, sw.longitude))
             ne.longitude = min(wrapExtent, max(-wrapExtent, ne.longitude))
         }
 
         if let extent = projection.definition.validExtent {
+            // A large distance near a pole goes over the pole and comes back
+            // down on the other side, i.e. the latitude moves the wrong way.
+            if ne.latitude < northEast.latitude { ne.latitude = extent.maxY }
+            if sw.latitude > southWest.latitude { sw.latitude = extent.minY }
             sw.latitude = min(extent.maxY, max(extent.minY, sw.latitude))
             ne.latitude = min(extent.maxY, max(extent.minY, ne.latitude))
         }
