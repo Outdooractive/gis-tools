@@ -4,6 +4,17 @@ All notable changes to this project are documented in this file.
 
 ## Unreleased
 
+## 3.2.0 - 2026-12-09
+
+### Fixed
+
+- `BoundingBox.expanded(byDistance:)` no longer inverts the whole-world box at
+  zoom 0. Each moved corner is compared with its own original corner, so the
+  whole-world tile (where both corners sit on the antimeridian) keeps its full
+  longitude range instead of collapsing into a band around the prime meridian.
+  Corners that pass the highest latitude of their diagonal are pinned to the
+  pole, and (near-)zero distances no longer clamp a corner to the world edge.
+
 ## 3.1.0 - 2026-11-05
 
 ### Added

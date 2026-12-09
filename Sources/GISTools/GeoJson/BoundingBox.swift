@@ -333,6 +333,14 @@ public struct BoundingBox:
 
     /// Returns a copy of the receiver expanded by `distance` diagonally.
     ///
+    /// The result is clamped to the world: a corner that wraps across the
+    /// antimeridian is pinned to the ±180° (±``GISTool/originShift`` for
+    /// EPSG:3857) boundary, and a corner that passes the highest latitude of
+    /// its diagonal is pinned to the pole. This keeps single-envelope
+    /// consumers (e.g. PostGIS `ST_MakeEnvelope`) valid, but the clamp is
+    /// lossy: an expansion that wraps does not cover the part beyond the
+    /// world boundary.
+    ///
     /// - Parameters:
     ///    - distance: The distance from the receiver, in meters
     public func expanded(byDistance distance: CLLocationDistance) -> BoundingBox {
@@ -342,21 +350,50 @@ public struct BoundingBox:
         ne.altitude = northEast.altitude
 
         // `destination()` wraps longitudes across the antimeridian into
-        // [-180, 180] (or [-originShift, originShift] for EPSG:3857). When the
-        // buffer pushes past the world edge this produces an *inverted* box
-        // (southWest.longitude > northEast.longitude), which breaks callers
-        // that build a single axis-aligned envelope (e.g. PostGIS
-        // `ST_MakeEnvelope`) or clip features to the box. Clamp the wrapped
-        // coordinate back to the world boundary instead.
+        // [-180, 180] (or [-originShift, originShift] for EPSG:3857) and, near
+        // a pole, carries a moved corner past the highest latitude of its
+        // diagonal and back down on the far side. Both make the *moved*
+        // coordinate move the wrong way: a north-east corner that wrapped
+        // sits west of its own original longitude, and a corner that passed
+        // its highest latitude comes back at a lower latitude. Such a box is
+        // inverted (longitude) or loses the pole-ward part of the buffer
+        // (latitude), which breaks callers that build a single axis-aligned
+        // envelope (e.g. PostGIS `ST_MakeEnvelope`) or clip features to the
+        // box. Clamp the offending corner to the world boundary instead.
+        //
+        // Compare each moved corner with its *own* original corner: moving
+        // north-east can only decrease the longitude by wrapping (and south-
+        // west only increase it). Comparing with the opposite corner misses
+        // the case where both corners sit on the antimeridian (the whole-world
+        // tile 0/0/0), which then produced an inverted box that PostGIS turned
+        // into a band around the prime meridian.
+        //
+        // Differences below `movementTolerance` are ignored: the destination
+        // round-trips through EPSG:4326, so at (near-)zero distances it
+        // differs from the original corner by a few ulps. The tolerance is
+        // roughly 0.1 m for geographic projections and 1 µm for projected
+        // ones: far above that noise and far below any meaningful buffer.
+        let movementTolerance = 0.000001
+
         if let wrapExtent = projection.wraparoundExtent {
-            if ne.longitude < southWest.longitude { ne.longitude = wrapExtent }
-            if sw.longitude > northEast.longitude { sw.longitude = -wrapExtent }
+            if ne.longitude < northEast.longitude - movementTolerance {
+                ne.longitude = wrapExtent
+            }
+            if sw.longitude > southWest.longitude + movementTolerance {
+                sw.longitude = -wrapExtent
+            }
             // Final safety clamp for any remaining out-of-range values.
             sw.longitude = min(wrapExtent, max(-wrapExtent, sw.longitude))
             ne.longitude = min(wrapExtent, max(-wrapExtent, ne.longitude))
         }
 
         if let extent = projection.definition.validExtent {
+            if ne.latitude < northEast.latitude - movementTolerance {
+                ne.latitude = extent.maxY
+            }
+            if sw.latitude > southWest.latitude + movementTolerance {
+                sw.latitude = extent.minY
+            }
             sw.latitude = min(extent.maxY, max(extent.minY, sw.latitude))
             ne.latitude = min(extent.maxY, max(extent.minY, ne.latitude))
         }
