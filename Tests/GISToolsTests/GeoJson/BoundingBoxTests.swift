@@ -720,37 +720,86 @@ struct BoundingBoxTests {
         #expect(abs(expanded.southWest.longitude - (-GISTool.originShift)) < 0.001)
     }
 
-    // The whole-world tile 0/0/0 touches the antimeridian on both sides, so
-    // both corners wrap. The expanded box must still cover the whole world
-    // (it used to come back inverted, which PostGIS `ST_MakeEnvelope` turned
-    // into a band of roughly ±100° around the prime meridian).
+    /// The whole-world tile 0/0/0 touches the antimeridian on both sides, so
+    /// both corners wrap. The expanded box must still cover the whole world
+    /// (it used to come back inverted, which PostGIS `ST_MakeEnvelope` turned
+    /// into a band of roughly ±100° around the prime meridian).
     @Test
     func expandingByDistanceDoesNotInvertForWholeWorldTile() {
-        let bbox = MapTile(x: 0, y: 0, z: 0).boundingBox(projection: .epsg3857)
-        // 8 px buffer on a 512 px tile, as the tile servers compute it
-        let distance = bbox.southWest.distance(from: bbox.northEast) * 8.0 / 512.0
+        let tile = MapTile(x: 0, y: 0, z: 0)
+        let bbox = tile.boundingBox(projection: .epsg3857)
+        // 8 px buffer, as the tile servers compute it
+        let expanded = bbox.expanded(byDistance: tile.metersPerPixel * 8.0)
 
-        let expanded = bbox.expanded(byDistance: distance)
-
-        #expect(expanded.southWest.longitude < expanded.northEast.longitude)
-        #expect(abs(expanded.southWest.longitude - (-GISTool.originShift)) < 0.001)
-        #expect(abs(expanded.northEast.longitude - GISTool.originShift) < 0.001)
-        // No latitude lost at the top or bottom of the world either.
-        #expect(expanded.southWest.latitude <= bbox.southWest.latitude)
-        #expect(expanded.northEast.latitude >= bbox.northEast.latitude)
+        // Both corners wrap, so both are pinned to the world boundary.
+        #expect(expanded.southWest.longitude == -GISTool.originShift)
+        #expect(expanded.northEast.longitude == GISTool.originShift)
+        // No latitude is lost at the top or bottom of the world either.
+        #expect(expanded.southWest.latitude == -GISTool.originShift)
+        #expect(expanded.northEast.latitude == GISTool.originShift)
     }
 
-    // Same in EPSG:4326.
+    /// Same in EPSG:4326.
     @Test
     func expandingByDistanceDoesNotInvertForWholeWorldBox4326() {
-        let bbox = BoundingBox(southWest: Coordinate3D(latitude: -85.0, longitude: -180.0), northEast: Coordinate3D(latitude: 85.0, longitude: 180.0))
+        let bbox = BoundingBox(
+            southWest: Coordinate3D(latitude: -85.0, longitude: -180.0),
+            northEast: Coordinate3D(latitude: 85.0, longitude: 180.0))
 
         let expanded = bbox.expanded(byDistance: 900_000.0)
 
         #expect(expanded.southWest.longitude == -180.0)
         #expect(expanded.northEast.longitude == 180.0)
-        #expect(expanded.southWest.latitude <= -85.0)
-        #expect(expanded.northEast.latitude >= 85.0)
+        // The corners pass the highest latitude of their diagonal and the
+        // buffer reaches the pole, so the box spans the full latitude range.
+        #expect(expanded.southWest.latitude == -90.0)
+        #expect(expanded.northEast.latitude == 90.0)
+    }
+
+    /// A zero buffer must leave the box where it is. `destination()` round-trips
+    /// through EPSG:4326, so at zero distance a corner differs from its own
+    /// original by a few ulps; that must not read as a wrap or a pole crossing.
+    @Test
+    func expandingByZeroDistanceDoesNotClamp() {
+        let bbox4326 = BoundingBox(
+            southWest: Coordinate3D(latitude: 48.1, longitude: 11.5),
+            northEast: Coordinate3D(latitude: 49.1, longitude: 12.5))
+        let bbox3857 = bbox4326.projected(to: .epsg3857)
+
+        for (original, expanded) in [
+            (bbox4326, bbox4326.expanded(byDistance: 0.0)),
+            (bbox3857, bbox3857.expanded(byDistance: 0.0)),
+        ] {
+            #expect(abs(expanded.southWest.latitude - original.southWest.latitude) < 0.001)
+            #expect(abs(expanded.northEast.latitude - original.northEast.latitude) < 0.001)
+            #expect(abs(expanded.southWest.longitude - original.southWest.longitude) < 0.001)
+            #expect(abs(expanded.northEast.longitude - original.northEast.longitude) < 0.001)
+        }
+    }
+
+    /// Projections without a wraparound axis or a valid extent must not be
+    /// clamped to a world box.
+    @Test
+    func expandingByDistanceDoesNotClampUnboundedProjections() {
+        // Coordinates without an SRID are unitless: nothing clamps them.
+        let noSrid = BoundingBox(
+            southWest: Coordinate3D(x: -170.0, y: -80.0, projection: .noSRID),
+            northEast: Coordinate3D(x: 179.0, y: 89.0, projection: .noSRID))
+
+        let expandedNoSrid = noSrid.expanded(byDistance: 1_000_000.0)
+        #expect(expandedNoSrid.southWest.x < -180.0)
+        #expect(expandedNoSrid.northEast.x > 180.0)
+        #expect(expandedNoSrid.southWest.y < -90.0)
+        #expect(expandedNoSrid.northEast.y > 90.0)
+
+        // EPSG:4978 (ECEF) has no valid extent: the expansion stays finite.
+        let ecef = BoundingBox(
+            southWest: Coordinate3D(latitude: -1.0, longitude: -1.0).projected(to: .epsg4978),
+            northEast: Coordinate3D(latitude: 1.0, longitude: 1.0).projected(to: .epsg4978))
+
+        let expandedEcef = ecef.expanded(byDistance: 1000.0)
+        #expect(expandedEcef.isValid)
+        #expect(expandedEcef != ecef)
     }
 
     // Validates that expanded(byIncluding:) with a far-away coordinate clamps to world bounds.
