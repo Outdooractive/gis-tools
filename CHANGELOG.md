@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file.
 
 ## Unreleased
 
+## 3.2.0 - 2026-12-09
+
 ### Fixed
 
 - `BoundingBox.expanded(byDistance:)` no longer inverts the whole-world box at
